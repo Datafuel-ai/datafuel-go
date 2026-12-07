@@ -1,4 +1,4 @@
-// Package datafuel is the Go client for the DataFuel scraping API.
+// Package datafuel is the Go client for the [DataFuel] scraping API.
 //
 //	client := datafuel.New(os.Getenv("DATAFUEL_API_KEY"))
 //	md, err := client.Markdown(ctx, "https://example.com")
@@ -21,6 +21,13 @@
 // Every write carries an Idempotency-Key (generated when you do not set one),
 // so the client can retry dropped connections and 429/5xx answers without
 // charging twice.
+//
+// Guides and the full API reference are in the [DataFuel docs]; credit costs
+// per call are on the [pricing] page.
+//
+// [DataFuel]: https://datafuel.ai
+// [DataFuel docs]: https://docs.datafuel.ai
+// [pricing]: https://datafuel.ai/pricing
 package datafuel
 
 import (

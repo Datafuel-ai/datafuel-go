@@ -42,6 +42,8 @@ Start with plain `Scrape`. Turn on `JSRendering` only when the page comes back e
 
 ## Scrape
 
+`Scrape` calls the [Unlocker API](https://datafuel.ai/scraping/unlocker) for one URL:
+
 ```go
 res, err := client.Scrape(ctx, &datafuel.ScrapeRequest{
     URL:   "https://shop.example.com/p/42",
@@ -87,9 +89,11 @@ ScrapeOptions: datafuel.ScrapeOptions{
 
 The older form, one map keyed by action, still works, but its order is not guaranteed and an action cannot repeat. `client.JSInstructions(ctx)` lists the actions.
 
-`AI: &datafuel.AIOptions{Prompt: ..., Provider: "openai", APIKey: ...}` post-processes the page with an LLM. `Provider` is required, `Model` is optional and must be one of those `client.AIProviders(ctx)` lists. Crawls reject `AI`.
+`AI: &datafuel.AIOptions{Prompt: ..., Provider: "openai", APIKey: ...}` post-processes the page with an LLM ([LLM-ready extraction](https://datafuel.ai/use-cases/llm-ready-extraction)). `Provider` is required, `Model` is optional and must be one of those `client.AIProviders(ctx)` lists. Crawls reject `AI`.
 
 ## Crawl
+
+The [Crawl API](https://datafuel.ai/scraping/crawl) follows links from a start URL and scrapes the pages it finds:
 
 ```go
 id, err := client.StartCrawl(ctx, &datafuel.CrawlRequest{
@@ -138,6 +142,8 @@ A job needs at least two URLs and takes at most 10,000: one fails with `ErrJobRe
 
 ## Search
 
+`Search` calls the [Search API](https://datafuel.ai/scraping/serp): Google results as structured JSON.
+
 ```go
 res, err := client.Search(ctx, &datafuel.SearchRequest{Query: "best crm", Country: "us", Language: "en"})
 var serp map[string]any
@@ -163,6 +169,8 @@ err = res.Decode(&serp)
 ```
 
 ## Ask
+
+`Ask` calls the [LLM Scraper API](https://datafuel.ai/scraping/llm-scraper): what ChatGPT, Gemini, Perplexity and the other engines answer to a prompt.
 
 ```go
 res, err := client.Ask(ctx, &datafuel.AskRequest{
@@ -206,6 +214,8 @@ page, err := client.ListWebhookDeliveries(ctx, &datafuel.WebhookDeliveriesOption
 
 ## Map
 
+The [Map API](https://datafuel.ai/scraping/map) lists the URLs of a site without scraping them:
+
 ```go
 site, err := client.Map(ctx, &datafuel.MapRequest{URL: "https://example.com", Search: "blog", Limit: 500})
 for _, link := range site.Links { fmt.Println(link.URL) }
@@ -235,7 +245,7 @@ split, err := client.BalanceSplit(ctx)
 fmt.Println(split.Plan, split.Payg)
 ```
 
-`Balance` is what you can spend. It is made of plan credits and pay-as-you-go credits. Plan credits are spent first; unused ones roll over when the plan renews and expire if it is not renewed. Pay-as-you-go credits come from one-time credit packs (a `purchase` transaction), are spent after plan credits and never expire. Each transaction's `PlanAmount` is the part of `Amount` that moved plan credits.
+`Balance` is what you can spend. It is made of plan credits and pay-as-you-go credits. Plan credits are spent first; unused ones roll over when the plan renews and expire if it is not renewed. Pay-as-you-go credits come from one-time credit packs (a `purchase` transaction), are spent after plan credits and never expire. Each transaction's `PlanAmount` is the part of `Amount` that moved plan credits. Plans, packs and the credit cost of each call: [pricing](https://datafuel.ai/pricing).
 
 ## Account and config
 
@@ -287,7 +297,15 @@ Do not put a short `Timeout` on the HTTP client: `Scrape` blocks until the page 
 DATAFUEL_API_KEY=df_key_... go run ./examples/quickstart https://example.com
 ```
 
-Guides and the full API reference: https://docs.datafuel.ai
+## Links
+
+- [DataFuel](https://datafuel.ai): scraping APIs and proxy networks
+- [Documentation](https://docs.datafuel.ai): guides and the full API reference
+- [Pricing](https://datafuel.ai/pricing)
+- [Dashboard](https://dashboard.datafuel.ai): API keys, usage and credits
+- [Changelog](https://datafuel.ai/changelog)
+- [Use cases](https://datafuel.ai/use-cases), e.g. [AI training data and RAG](https://datafuel.ai/use-cases/ai-training-data-rag) and [SERP scraping](https://datafuel.ai/use-cases/serp-scraping)
+- [Blog](https://datafuel.ai/blog), e.g. [website to Markdown for LLMs](https://datafuel.ai/blog/website-to-markdown-for-llms)
 
 ## License
 
