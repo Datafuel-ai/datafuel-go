@@ -114,8 +114,8 @@ type SearchRequest struct {
 	IdempotencyKey string `json:"-"`
 }
 
-// SearchJobRequest sends a batch of at least two Queries, or at least two URLs
-// with SearchEngineShopping.
+// SearchJobRequest sends a batch of 1 to 10,000 Queries, or URLs with
+// SearchEngineShopping.
 type SearchJobRequest struct {
 	Queries []string
 	// URLs are the product pages for SearchEngineShopping, instead of Queries.

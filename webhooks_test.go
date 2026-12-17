@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 )
 
@@ -34,6 +35,37 @@ func TestJobAndCrawlSendWebhook(t *testing.T) {
 	}
 	if _, err := client.CreateSearchJob(ctx, &SearchJobRequest{Queries: []string{"a", "b"}, Webhook: hook}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOneTargetJobsSendWebhook(t *testing.T) {
+	targetKey := map[string]string{"unlocker": "urls", "llm_scraping": "prompts", "serp": "queries"}
+	var calls atomic.Int32
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body := readBody(t, r)
+		if hook, _ := body["webhook"].(map[string]any); hook["url"] != "https://hooks.test/df" {
+			t.Errorf("webhook = %v", body["webhook"])
+		}
+		key := targetKey[body["type"].(string)]
+		if targets, _ := body["attributes"].(map[string]any)[key].([]any); key == "" || len(targets) != 1 {
+			t.Errorf("type %v: attributes = %v", body["type"], body["attributes"])
+		}
+		io.WriteString(w, `{"id":"j1"}`)
+	})
+	hook := &Webhook{URL: "https://hooks.test/df"}
+	ctx := context.Background()
+	if id, err := client.CreateJob(ctx, &JobRequest{URLs: []string{"https://a.io"}, Webhook: hook}); err != nil || id != "j1" {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+	if _, err := client.CreateAskJob(ctx, &AskJobRequest{Prompts: []string{"a"}, Webhook: hook, AskRequest: AskRequest{Engine: EngineOpenAI}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CreateSearchJob(ctx, &SearchJobRequest{Queries: []string{"a"}, Webhook: hook}); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Load(); n != 3 {
+		t.Fatalf("sent %d jobs", n)
 	}
 }
 

@@ -680,13 +680,21 @@ func TestGetCrawlTimestamps(t *testing.T) {
 	}
 }
 
-func TestJobTargetSentinel(t *testing.T) {
+func TestEmptyJobFailsWithMissingTarget(t *testing.T) {
 	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if urls, ok := readBody(t, r)["attributes"].(map[string]any)["urls"].([]any); !ok || len(urls) != 0 {
+			t.Errorf("urls = %v", urls)
+		}
 		w.WriteHeader(http.StatusBadRequest)
-		io.WriteString(w, `{"code":"JOB_REQUIRES_MULTIPLE_TARGETS","message":"Job requires multiple targets"}`)
+		io.WriteString(w, `{"code":"MISSING_TARGET","message":"target field is required"}`)
 	})
-	if _, err := client.CreateJob(context.Background(), &JobRequest{URLs: []string{"https://a.io"}}); !errors.Is(err, ErrJobRequiresMultipleTargets) {
+	_, err := client.CreateJob(context.Background(), &JobRequest{URLs: []string{}})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "MISSING_TARGET" {
 		t.Fatalf("err = %v", err)
+	}
+	if errors.Is(err, ErrInvalidAttributes) || errors.Is(err, ErrJobRequiresMultipleTargets) {
+		t.Fatalf("err = %v matches a sentinel it should not", err)
 	}
 }
 
