@@ -156,6 +156,7 @@ Results are JSON unless you set `Format` to `FormatHTML` or `FormatMarkdown`. `L
 - `Start` is the result offset of the first page, a multiple of 10 up to 90: `Start: 10, Page: 1` returns page 2 only. Pages from separate requests can repeat or miss results; for one consistent list use `Page` alone.
 - `ResolveURL: true` resolves Google's `/goto` links to their targets (a few seconds more). Without it most results carry only `redirect`.
 - `Engine: datafuel.SearchEngineShopping` with `URL` (a `/search` product link with `ibp=oshop` and `prds`, e.g. from `product_grids`) reads one Google Shopping product page: offers, rating, reviews, specifications, variants. On a job, pass `URLs` instead of `Queries`; setting `URL` returns `ErrSearchJobURL` before any request.
+- `Engine: datafuel.SearchEngineMaps` searches Google Maps: up to 20 places a page, `Start: 20` for the next ones. Centre it with `Location` or `Lat`/`Lon` (otherwise it centres on the capital of `Country`) and filter with `Zoom`, `MinRating`, `OpenState`, `OpenOnDay` + `OpenAtHour` and `MinPrice` / `MaxPrice`. `DataID`, `PlaceID` or `LudoCID` without a `Query` returns that one place. `SearchEngineMapsReviews` and `SearchEngineMapsPhotos` take one of those ids and return reviews (`SortBy`, `TopicID`, `Num`, or a `Query` to search inside them) or photos (`CategoryID`); pass the result's `NextPageToken` back for the next page. Decode into `MapsResult`, `MapsReviews` or `MapsPhotos`. Each Maps request costs 10 credits, fields an engine does not use are ignored, `Page` and `Device` included, and a place with no reviews or photos is refunded. A `SearchEngineMaps` job runs one search per query; reviews and photos have no job form.
 - `Device: datafuel.DeviceMobile` returns mobile results (default `DeviceDesktop`). Mobile results have no `total_results`.
 - `AIOverview: true` adds Google's AI overview, when it shows one, as `ai_overview` (text, products, references):
 
@@ -166,6 +167,16 @@ var serp struct {
     AIOverview *datafuel.AIOverview                       `json:"ai_overview"`
 }
 err = res.Decode(&serp)
+```
+
+```go
+res, err := client.Search(ctx, &datafuel.SearchRequest{Query: "coffee", Engine: datafuel.SearchEngineMaps, Location: "Austin, Texas"})
+var maps datafuel.MapsResult
+err = res.Decode(&maps)
+
+res, err = client.Search(ctx, &datafuel.SearchRequest{Engine: datafuel.SearchEngineMapsReviews, DataID: maps.Places[0].DataID, SortBy: "newest"})
+var reviews datafuel.MapsReviews
+err = res.Decode(&reviews) // reviews.NextPageToken pages on
 ```
 
 ## Ask
