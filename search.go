@@ -9,6 +9,19 @@ const (
 	DeviceDesktop Device = "desktop"
 	// DeviceMobile results carry no total_results.
 	DeviceMobile Device = "mobile"
+	// DeviceTablet is an Android tablet, or an iPad with OSIOS. Only an iPad
+	// without ResolveURL gets total_results.
+	DeviceTablet Device = "tablet"
+)
+
+// OS is the operating system of a DeviceMobile or DeviceTablet search.
+type OS string
+
+const (
+	OSAndroid OS = "android"
+	// OSIOS is an iPhone, or an iPad with DeviceTablet. An iPad gets the
+	// desktop results, or the phone ones with ResolveURL.
+	OSIOS OS = "ios"
 )
 
 // AIOverview is Google's AI overview, the "ai_overview" key of a JSON search
@@ -243,8 +256,10 @@ type SearchRequest struct {
 	// page.
 	NextPageToken string `json:"next_page_token,omitempty"`
 
-	// Device is DeviceDesktop (default) or DeviceMobile.
+	// Device is DeviceDesktop (default), DeviceMobile or DeviceTablet.
 	Device Device `json:"device,omitempty"`
+	// OS is OSAndroid (default) or OSIOS, ignored with DeviceDesktop.
+	OS OS `json:"os,omitempty"`
 
 	// AIOverview asks for Google's AI overview too, returned as the
 	// "ai_overview" key of the result; decode it into an [AIOverview].

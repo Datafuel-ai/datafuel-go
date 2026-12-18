@@ -598,6 +598,30 @@ func TestSearchSendsSERPAttributes(t *testing.T) {
 	}
 }
 
+func TestSearchAndSearchJobSendDeviceTabletAndOS(t *testing.T) {
+	var paths []string
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		attrs := readBody(t, r)["attributes"].(map[string]any)
+		if attrs["device"] != "tablet" || attrs["os"] != "ios" {
+			t.Errorf("%s attributes = %v", r.URL.Path, attrs)
+		}
+		io.WriteString(w, `{"id":"s1","status":"completed"}`)
+	})
+	ctx := context.Background()
+	search := SearchRequest{Device: DeviceTablet, OS: OSIOS}
+	if _, err := client.CreateSearchJob(ctx, &SearchJobRequest{Queries: []string{"a"}, SearchRequest: search}); err != nil {
+		t.Fatal(err)
+	}
+	search.Query = "a"
+	if _, err := client.Search(ctx, &search); err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[0] != "/job" || paths[1] != "/task" {
+		t.Fatalf("paths = %v", paths)
+	}
+}
+
 func TestCreateSearchJobSendsQueries(t *testing.T) {
 	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		body := readBody(t, r)
