@@ -46,7 +46,12 @@ var (
 	// finished yet. Scrape, Ask, Search and Map re-send the request with the
 	// same Idempotency-Key until the task is done, so they only return it
 	// together with the context error once ctx ends.
-	ErrTaskStillProcessing        error = &APIError{Code: codeStillProcessing}
+	ErrTaskStillProcessing error = &APIError{Code: codeStillProcessing}
+	// ErrJobRequiresMultipleTargets matched a job with fewer than two targets.
+	//
+	// Deprecated: the API no longer returns it. A job takes 1 to 10,000
+	// targets, and an empty list fails with an APIError whose Code is
+	// MISSING_TARGET.
 	ErrJobRequiresMultipleTargets error = &APIError{Code: "JOB_REQUIRES_MULTIPLE_TARGETS"}
 	// ErrJobTooManyTargets is a job above the per-job target limit (10,000):
 	// split it into several jobs.

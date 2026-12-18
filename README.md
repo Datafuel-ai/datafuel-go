@@ -30,8 +30,8 @@ export DATAFUEL_API_KEY=df_key_...
 | A site, need its URL list | `Map` | yes |
 | A start URL, need many pages | `Crawl`, or `StartCrawl` + `WaitCrawl` + `CrawlPages` | `Crawl` does |
 | A list of known URLs | `RunJob`, or `CreateJob` + `WaitJob` + `JobResults` | `RunJob` does |
-| A Google search | `Search`, or `CreateSearchJob` for two or more queries | `Search` does |
-| A question for an AI engine | `Ask`, or `CreateAskJob` for two or more prompts | `Ask` does |
+| A Google search | `Search`, or `CreateSearchJob` for a batch of queries | `Search` does |
+| A question for an AI engine | `Ask`, or `CreateAskJob` for a batch of prompts | `Ask` does |
 | A task ID from a job or crawl | `GetTask` / `WaitTask` | `WaitTask` does |
 | Earlier jobs, tasks, usage | `ListJobs` / `ListTasks` / `Analytics` / `Transactions` | yes |
 | What a request may contain | `JSInstructions` / `AIProviders` / `ProxyLocations` / `ProxyASNs` / `Capabilities` | yes |
@@ -136,7 +136,7 @@ for _, task := range results.Tasks {
 }
 ```
 
-A job needs at least two URLs and takes at most 10,000: one fails with `ErrJobRequiresMultipleTargets`, too many with `ErrJobTooManyTargets`. Use `Scrape` for a single URL.
+A job takes 1 to 10,000 URLs: too many fail with `ErrJobTooManyTargets`, an empty list with an `*APIError` whose `Code` is `MISSING_TARGET`.
 
 `RunJob` and `JobResults` return every task, fetching as many result pages as it takes. For a large job, read it a page at a time with `JobResultsPage(ctx, id, cursor, limit)` (default 50, max 100) and pass `NextCursor` back until it is empty.
 
@@ -156,7 +156,8 @@ Results are JSON unless you set `Format` to `FormatHTML` or `FormatMarkdown`. `L
 - `Start` is the result offset of the first page, a multiple of 10 up to 90: `Start: 10, Page: 1` returns page 2 only. Pages from separate requests can repeat or miss results; for one consistent list use `Page` alone.
 - `ResolveURL: true` resolves Google's `/goto` links to their targets (a few seconds more). Without it most results carry only `redirect`.
 - `Engine: datafuel.SearchEngineShopping` with `URL` (a `/search` product link with `ibp=oshop` and `prds`, e.g. from `product_grids`) reads one Google Shopping product page: offers, rating, reviews, specifications, variants. On a job, pass `URLs` instead of `Queries`; setting `URL` returns `ErrSearchJobURL` before any request.
-- `Device: datafuel.DeviceMobile` returns mobile results (default `DeviceDesktop`). Mobile results have no `total_results`.
+- `Engine: datafuel.SearchEngineMaps` searches Google Maps: up to 20 places a page, `Start: 20` for the next ones. Centre it with `Location` or `Lat`/`Lon` (otherwise it centres on the capital of `Country`) and filter with `Zoom`, `MinRating`, `OpenState`, `OpenOnDay` + `OpenAtHour` and `MinPrice` / `MaxPrice`. `DataID`, `PlaceID` or `LudoCID` without a `Query` returns that one place. `SearchEngineMapsReviews` and `SearchEngineMapsPhotos` take one of those ids and return reviews (`SortBy`, `TopicID`, `Num`, or a `Query` to search inside them) or photos (`CategoryID`); pass the result's `NextPageToken` back for the next page. Decode into `MapsResult`, `MapsReviews` or `MapsPhotos`. Each Maps request costs 10 credits, fields an engine does not use are ignored, `Page` and `Device` included, and a place with no reviews or photos is refunded. A `SearchEngineMaps` job runs one search per query; reviews and photos have no job form.
+- `Device: datafuel.DeviceMobile` or `DeviceTablet` returns the results Google shows there (default `DeviceDesktop`), with `OS: datafuel.OSIOS` for an iPhone or iPad (default `OSAndroid`). Phones, Android tablets and iPads with `ResolveURL` get no `total_results`.
 - `AIOverview: true` adds Google's AI overview, when it shows one, as `ai_overview` (text, products, references):
 
 ```go
@@ -166,6 +167,16 @@ var serp struct {
     AIOverview *datafuel.AIOverview                       `json:"ai_overview"`
 }
 err = res.Decode(&serp)
+```
+
+```go
+res, err := client.Search(ctx, &datafuel.SearchRequest{Query: "coffee", Engine: datafuel.SearchEngineMaps, Location: "Austin, Texas"})
+var maps datafuel.MapsResult
+err = res.Decode(&maps)
+
+res, err = client.Search(ctx, &datafuel.SearchRequest{Engine: datafuel.SearchEngineMapsReviews, DataID: maps.Places[0].DataID, SortBy: "newest"})
+var reviews datafuel.MapsReviews
+err = res.Decode(&reviews) // reviews.NextPageToken pages on
 ```
 
 ## Ask
@@ -198,6 +209,8 @@ id, err := client.CreateJob(ctx, &datafuel.JobRequest{
 })
 secret, err := client.WebhookSecret(ctx) // verify deliveries with any Standard Webhooks library
 ```
+
+`Scrape` takes no webhook. To get one page this way, send it as a one-URL job: `URLs: []string{url}`.
 
 To receive every job or crawl event, create an account endpoint. Store its own secret: only creating the endpoint and `RotateWebhookEndpointSecret` return one:
 
@@ -264,7 +277,7 @@ health, err := client.Health(ctx, true)                       // health.OK() is 
 All work with `errors.Is` and `errors.As`.
 
 - `datafuel.ErrNoAPIKey`: no key was passed and `DATAFUEL_API_KEY` is empty. Returned before any request.
-- `*datafuel.APIError`: the API refused the request. Sentinels: `ErrUnauthorized`, `ErrInsufficientCredits`, `ErrRateLimited`, `ErrNotFound`, `ErrInvalidAttributes`, `ErrIdempotencyKeyReused`, `ErrJobRequiresMultipleTargets`, `ErrJobTooManyTargets`, `ErrJobNotCancellable`, `ErrInvalidQueryParam`, `ErrResultExpired` (the result is past its 30-day retention; `Err()` and `Decode` return it for expired job and crawl entries, and `Result.Expired()` reports them).
+- `*datafuel.APIError`: the API refused the request. Sentinels: `ErrUnauthorized`, `ErrInsufficientCredits`, `ErrRateLimited`, `ErrNotFound`, `ErrInvalidAttributes`, `ErrIdempotencyKeyReused`, `ErrJobTooManyTargets`, `ErrJobNotCancellable`, `ErrInvalidQueryParam`, `ErrResultExpired` (the result is past its 30-day retention; `Err()` and `Decode` return it for expired job and crawl entries, and `Result.Expired()` reports them).
 - Webhook and cursor refusals are `*datafuel.APIError` too: `ErrInvalidWebhookURL`, `ErrInvalidWebhookMetadata`, `ErrInvalidWebhookEndpoint`, `ErrWebhookEndpointNotFound` and `ErrWebhookDeliveryNotFound` (both also match `ErrNotFound`), `ErrWebhookEndpointLimitReached`, `ErrWebhookEndpointExists`, `ErrWebhookTestInProgress`, `ErrWebhookDeliveryNotRetryable`, `ErrWebhooksUnavailable`, `ErrInvalidCursor`.
 - `ErrTaskStillProcessing`: the API answered 202, the task has not finished. `Scrape`, `Map`, `Search` and `Ask` handle it by re-sending with the same `Idempotency-Key` until the task is done, so you only see it, together with the context error, when your context ends first. Send the request again with the same `IdempotencyKey` to pick the task up.
 - `ErrModuleUnavailable`, `ErrEngineUnavailable`: an operator switched a task type or LLM engine off, e.g. during a provider outage. The reason is in the error message, nothing is charged, and the SDK does not retry. `client.Capabilities(ctx)` lists what is on.
