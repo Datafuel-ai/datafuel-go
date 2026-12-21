@@ -70,6 +70,7 @@ err = res.Decode(&fields)
 | `FinalURL`, `Redirected` | Where the page really came from. |
 | `Blocked`, `Protection` | The target refused the request. The task failed and was refunded. |
 | `CreditsUsed` | Charged for this task, 0 when it failed. |
+| `URL`, `Query`, `Prompt` | The task's input. Job entries carry it also when failed or pending, so each one can be matched to its target. |
 
 `res.Text()` returns html or markdown, `res.Decode(&v)` structured output, `res.Image()` screenshot bytes.
 
@@ -138,7 +139,7 @@ for _, task := range results.Tasks {
 
 `Err()` is also set for a task that completed but whose entry carries no body: `ErrResultExpired` once the body is past its 30-day retention (`task.Expired()`), and `ErrResultUnavailable` when this results page could not load it, after a storage error or timeout (`task.Unavailable()`). An unavailable entry keeps its metadata and its body is still stored: fetch the results page again to get it. Crawl pages work the same way.
 
-A job takes 1 to 10,000 URLs: too many fail with `ErrJobTooManyTargets`, an empty list with an `*APIError` whose `Code` is `MISSING_TARGET`.
+A job takes 1 to 10,000 URLs: too many fail with `ErrJobTooManyTargets`, an empty list with `ErrMissingTarget`.
 
 `RunJob` and `JobResults` return every task, fetching as many result pages as it takes. For a large job, read it a page at a time with `JobResultsPage(ctx, id, cursor, limit)` (default 50, max 100) and pass `NextCursor` back until it is empty.
 
@@ -148,27 +149,30 @@ A job takes 1 to 10,000 URLs: too many fail with `ErrJobTooManyTargets`, an empt
 
 ```go
 res, err := client.Search(ctx, &datafuel.SearchRequest{Query: "best crm", Country: "us", Language: "en"})
-var serp map[string]any
+var serp datafuel.SearchResult
 err = res.Decode(&serp)
+for _, row := range serp.Organic { fmt.Println(row.Position, row.Title, row.URL) }
 ```
 
-Results are JSON unless you set `Format` to `FormatHTML` or `FormatMarkdown`. `Location`, `UULE` and `Lat`/`Lon` are mutually exclusive. Searches leave through DataFuel's own pool: pick the market with `Country` and `Language`; `ProxyCountry` is accepted but not used yet.
+Results are JSON unless you set `Format` to `FormatHTML` or `FormatMarkdown`. `SearchResult` types the main fields: the page counts, `Organic` and `AIOverview`. Embed it in your own struct to read the other sections, such as `places` or `knowledge_graph`. `Location`, `UULE` and `Lat`/`Lon` are mutually exclusive. Searches leave through DataFuel's own pool: pick the market with `Country` and `Language`; `ProxyCountry` is accepted but not used yet.
 
-- `Page` is how many result pages to fetch (default 1, capped at 10). They come back merged into one `organic` list with running positions; the other sections come from page 1. A search costs 10 credits per page, pages Google did not serve are refunded, and the result's `page` is the number returned.
+- `Page` is how many result pages to fetch (default 1, capped at 10). They come back merged into one `Organic` list with running positions, each row's `Page` saying where it was found; the other sections come from page 1. A search costs 10 credits per page. Pages Google did not serve come back in `MissingPages`, with the reason in `MissingReason`, and are refunded: pages 4 and later can be `sign_in_required` when Google answers them with its sign-in wall. The result's `Page` is the number of the last page returned.
 - `Start` is the result offset of the first page, a multiple of 10 up to 90: `Start: 10, Page: 1` returns page 2 only. Pages from separate requests can repeat or miss results; for one consistent list use `Page` alone.
 - `ResolveURL: true` resolves Google's `/goto` links to their targets (a few seconds more). Without it most results carry only `redirect`.
 - `Engine: datafuel.SearchEngineShopping` with `URL` (a `/search` product link with `ibp=oshop` and `prds`, e.g. from `product_grids`) reads one Google Shopping product page: offers, rating, reviews, specifications, variants. On a job, pass `URLs` instead of `Queries`; setting `URL` returns `ErrSearchJobURL` before any request.
 - `Engine: datafuel.SearchEngineMaps` searches Google Maps: up to 20 places a page, `Start: 20` for the next ones. Centre it with `Location` or `Lat`/`Lon` (otherwise it centres on the capital of `Country`) and filter with `Zoom`, `MinRating`, `OpenState`, `OpenOnDay` + `OpenAtHour` and `MinPrice` / `MaxPrice`. `DataID`, `PlaceID` or `LudoCID` without a `Query` returns that one place. `SearchEngineMapsReviews` and `SearchEngineMapsPhotos` take one of those ids and return reviews (`SortBy`, `TopicID`, `Num`, or a `Query` to search inside them) or photos (`CategoryID`); pass the result's `NextPageToken` back for the next page. Decode into `MapsResult`, `MapsReviews` or `MapsPhotos`. Each Maps request costs 10 credits, fields an engine does not use are ignored, `Page` and `Device` included, and a place with no reviews or photos is refunded. A `SearchEngineMaps` job runs one search per query; reviews and photos have no job form.
 - `Device: datafuel.DeviceMobile` or `DeviceTablet` returns the results Google shows there (default `DeviceDesktop`), with `OS: datafuel.OSIOS` for an iPhone or iPad (default `OSAndroid`). Phones, Android tablets and iPads with `ResolveURL` get no `total_results`.
-- `AIOverview: true` adds Google's AI overview, when it shows one, as `ai_overview` (text, products, references):
+- `AIOverview: true` adds Google's AI overview, when it shows one, as `SearchResult.AIOverview` (text, products, references):
 
 ```go
-res, err := client.Search(ctx, &datafuel.SearchRequest{Query: "best crm", Page: 3, AIOverview: true})
+res, err := client.Search(ctx, &datafuel.SearchRequest{Query: "best crm", Page: 5, AIOverview: true})
 var serp struct {
-    Organic    []struct{ Position int; Title, URL string } `json:"organic"`
-    AIOverview *datafuel.AIOverview                       `json:"ai_overview"`
+    datafuel.SearchResult
+    Places []struct{ Title, Address string } `json:"places"`
 }
 err = res.Decode(&serp)
+fmt.Println(serp.AIOverview != nil, len(serp.Organic), len(serp.Places))
+fmt.Println(serp.MissingPages, serp.MissingReason) // refunded, e.g. [4 5] sign_in_required
 ```
 
 ```go
@@ -279,7 +283,7 @@ health, err := client.Health(ctx, true)                       // health.OK() is 
 All work with `errors.Is` and `errors.As`.
 
 - `datafuel.ErrNoAPIKey`: no key was passed and `DATAFUEL_API_KEY` is empty. Returned before any request.
-- `*datafuel.APIError`: the API refused the request. Sentinels: `ErrUnauthorized`, `ErrInsufficientCredits`, `ErrRateLimited`, `ErrNotFound`, `ErrInvalidAttributes`, `ErrIdempotencyKeyReused`, `ErrJobTooManyTargets`, `ErrJobNotCancellable`, `ErrInvalidQueryParam`, `ErrResultExpired` (the result is past its 30-day retention; `Err()` and `Decode` return it for expired job and crawl entries, and `Result.Expired()` reports them).
+- `*datafuel.APIError`: the API refused the request. Sentinels: `ErrUnauthorized`, `ErrForbidden` (the account is deactivated), `ErrInsufficientCredits`, `ErrRateLimited`, `ErrNotFound`, `ErrInvalidAttributes`, `ErrMissingTarget` (no URL, query or prompt, or an empty job), `ErrIdempotencyKeyReused`, `ErrTaskAlreadyExists` and `ErrJobAlreadyExists` (the create collided with an existing row without being a replay; nothing was charged, send it again), `ErrJobTooManyTargets`, `ErrJobNotCancellable`, `ErrInvalidQueryParam`, `ErrResultExpired` (the result is past its 30-day retention; `Err()` and `Decode` return it for expired job and crawl entries, and `Result.Expired()` reports them).
 - Webhook and cursor refusals are `*datafuel.APIError` too: `ErrInvalidWebhookURL`, `ErrInvalidWebhookMetadata`, `ErrInvalidWebhookEndpoint`, `ErrWebhookEndpointNotFound` and `ErrWebhookDeliveryNotFound` (both also match `ErrNotFound`), `ErrWebhookEndpointLimitReached`, `ErrWebhookEndpointExists`, `ErrWebhookTestInProgress`, `ErrWebhookDeliveryNotRetryable`, `ErrWebhooksUnavailable`, `ErrInvalidCursor`.
 - `ErrTaskStillProcessing`: the API answered 202, the task has not finished. `Scrape`, `Map`, `Search` and `Ask` handle it by re-sending with the same `Idempotency-Key` until the task is done, so you only see it, together with the context error, when your context ends first. Send the request again with the same `IdempotencyKey` to pick the task up.
 - `ErrModuleUnavailable`, `ErrEngineUnavailable`: an operator switched a task type or LLM engine off, e.g. during a provider outage. The reason is in the error message, nothing is charged, and the SDK does not retry. `client.Capabilities(ctx)` lists what is on.

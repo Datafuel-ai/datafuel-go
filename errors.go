@@ -37,11 +37,20 @@ func (e *APIError) Is(target error) bool {
 // Sentinels for errors.Is.
 var (
 	ErrUnauthorized         error = &APIError{StatusCode: http.StatusUnauthorized}
+	ErrForbidden            error = &APIError{StatusCode: http.StatusForbidden} // the account behind the key is deactivated
 	ErrNotFound             error = &APIError{StatusCode: http.StatusNotFound}
 	ErrRateLimited          error = &APIError{StatusCode: http.StatusTooManyRequests}
 	ErrInsufficientCredits  error = &APIError{Code: "INSUFFICIENT_CREDITS"}
 	ErrInvalidAttributes    error = &APIError{Code: "INVALID_ATTRIBUTES"}
 	ErrIdempotencyKeyReused error = &APIError{Code: "IDEMPOTENCY_KEY_REUSED"}
+	// ErrMissingTarget is a request without its target (url, query or
+	// prompt), or a job with an empty list or an empty target.
+	ErrMissingTarget error = &APIError{Code: "MISSING_TARGET"}
+	// ErrTaskAlreadyExists and ErrJobAlreadyExists: the create collided with
+	// an existing task or job without being an idempotent replay. Nothing
+	// was charged; send the request again.
+	ErrTaskAlreadyExists error = &APIError{Code: "TASK_ALREADY_EXISTS"}
+	ErrJobAlreadyExists  error = &APIError{Code: "JOB_ALREADY_EXISTS"}
 	// ErrTaskStillProcessing is the 202 answer for a task that has not
 	// finished yet. Scrape, Ask, Search and Map re-send the request with the
 	// same Idempotency-Key until the task is done, so they only return it
@@ -50,8 +59,7 @@ var (
 	// ErrJobRequiresMultipleTargets matched a job with fewer than two targets.
 	//
 	// Deprecated: the API no longer returns it. A job takes 1 to 10,000
-	// targets, and an empty list fails with an APIError whose Code is
-	// MISSING_TARGET.
+	// targets, and an empty list fails with ErrMissingTarget.
 	ErrJobRequiresMultipleTargets error = &APIError{Code: "JOB_REQUIRES_MULTIPLE_TARGETS"}
 	// ErrJobTooManyTargets is a job above the per-job target limit (10,000):
 	// split it into several jobs.

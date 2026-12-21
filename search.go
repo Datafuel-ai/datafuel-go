@@ -24,8 +24,8 @@ const (
 	OSIOS OS = "ios"
 )
 
-// AIOverview is Google's AI overview, the "ai_overview" key of a JSON search
-// result when SearchRequest.AIOverview is set and Google showed one.
+// AIOverview is Google's AI overview, SearchResult.AIOverview when
+// SearchRequest.AIOverview is set and Google showed one.
 type AIOverview struct {
 	Text       string                `json:"text"`
 	Products   []AIOverviewProduct   `json:"products,omitempty"`
@@ -49,6 +49,48 @@ type AIOverviewReference struct {
 	Snippet  string `json:"snippet,omitempty"`
 	URL      string `json:"url,omitempty"`
 	Redirect string `json:"redirect,omitempty"`
+}
+
+// SearchResult is the JSON result of SearchEngineGoogle. Organic spans every
+// returned page with running positions; the other sections come from page 1.
+// Only the main sections are typed: embed SearchResult in your own struct to
+// read others, e.g. "places" or "knowledge_graph".
+type SearchResult struct {
+	Query string `json:"query"`
+	URL   string `json:"url"`             // the Google URL that was fetched
+	Start int    `json:"start,omitempty"` // SearchRequest.Start
+	// Page is the number of the last page returned: Start/10 +
+	// SearchRequest.Page when every requested page was served, lower when
+	// Google's results end earlier.
+	Page       int `json:"page,omitempty"`
+	TotalPages int `json:"total_pages,omitempty"`
+	// MissingPages are the requested pages that are not in the result, in
+	// order. They are refunded. MissingReason says why: not_served, blocked,
+	// timeout, no_more_results, or sign_in_required for pages 4 and later
+	// that Google answered with its sign-in wall.
+	MissingPages  []int  `json:"missing_pages,omitempty"`
+	MissingReason string `json:"missing_reason,omitempty"`
+	// TotalResults is Google's estimate; see DeviceMobile and DeviceTablet
+	// for searches that get none.
+	TotalResults int64           `json:"total_results,omitempty"`
+	AIOverview   *AIOverview     `json:"ai_overview,omitempty"`
+	Organic      []OrganicResult `json:"organic,omitempty"`
+}
+
+// OrganicResult is one organic result of a SearchResult.
+type OrganicResult struct {
+	Position      int      `json:"position"` // from Start + 1, across pages
+	Title         string   `json:"title"`
+	URL           string   `json:"url,omitempty"`
+	DisplayedLink string   `json:"displayed_link,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	Date          string   `json:"date,omitempty"`
+	Snippet       string   `json:"snippet,omitempty"`
+	Highlighted   []string `json:"highlighted,omitempty"`
+	// Redirect is Google's /goto link, often the only link without
+	// SearchRequest.ResolveURL.
+	Redirect string `json:"redirect,omitempty"`
+	Page     int    `json:"page"` // the results page the row was on, from 1
 }
 
 // MapsResult is the JSON result of SearchEngineMaps: Places, up to 20 a
@@ -158,6 +200,7 @@ type MapsPhotos struct {
 type SearchEngine string
 
 const (
+	// SearchEngineGoogle is the web search, decoded into [SearchResult].
 	SearchEngineGoogle SearchEngine = "google_search"
 	// SearchEngineShopping reads one product page at URL. It takes Country,
 	// Language, GoogleDomain and Format, and rejects the web search options.
@@ -178,7 +221,7 @@ const (
 
 // SearchRequest is a Google search (task type serp). Location, UULE and
 // Lat/Lon are mutually exclusive; Radius needs one of them. The result is
-// JSON by default, read it with Result.Decode.
+// JSON by default, read it with Result.Decode, e.g. into a [SearchResult].
 type SearchRequest struct {
 	Query string `json:"query,omitempty"`
 	// Engine is SearchEngineGoogle (default), SearchEngineShopping,
@@ -196,8 +239,8 @@ type SearchRequest struct {
 	// Page is how many result pages to fetch, default 1. They come back
 	// merged into one organic list with running positions; the other
 	// sections come from page 1. The API caps it at 10 and rejects a
-	// negative value. Each page costs 10 credits, pages Google did not serve
-	// are refunded, and the result's "page" is the number returned.
+	// negative value. Each page costs 10 credits; pages Google did not serve
+	// are refunded and listed in SearchResult.MissingPages.
 	Page int `json:"page,omitempty"`
 	// Start is the result offset of the first page, a multiple of 10 up to
 	// 90: Start 10 with Page 1 returns page 2 only. Page is capped at

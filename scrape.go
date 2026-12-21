@@ -215,6 +215,14 @@ type Result struct {
 	Protection  string `json:"protection,omitempty"` // anti-bot vendor when Blocked
 	Error       string `json:"error,omitempty"`
 	Engine      string `json:"engine,omitempty"` // llm_scraping only: the engine the task asked for
+	// URL, Query and Prompt are the task's input from its attributes: the
+	// URL to fetch, the search query, the prompt for an AI engine. Each is
+	// empty when the task had none. Job entries carry them also when failed
+	// or pending, so every entry can be matched to its target. On a
+	// CrawlPage, URL is the page's own field.
+	URL    string `json:"url,omitempty"`
+	Query  string `json:"query,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
 
 	// Payload is the raw "result" object. Prefer Text, Decode and Image.
 	Payload Payload `json:"result"`

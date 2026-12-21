@@ -98,9 +98,12 @@ func ExampleClient_Search() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	var serp map[string]any
+	var serp datafuel.SearchResult
 	if err := res.Decode(&serp); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(len(serp), res.CreditsUsed)
+	for _, row := range serp.Organic {
+		fmt.Println(row.Position, row.Title, row.URL)
+	}
+	fmt.Println(res.CreditsUsed, serp.MissingPages)
 }

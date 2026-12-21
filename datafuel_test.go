@@ -718,8 +718,78 @@ func TestEmptyJobFailsWithMissingTarget(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "MISSING_TARGET" {
 		t.Fatalf("err = %v", err)
 	}
+	if !errors.Is(err, ErrMissingTarget) {
+		t.Fatalf("err = %v does not match ErrMissingTarget", err)
+	}
 	if errors.Is(err, ErrInvalidAttributes) || errors.Is(err, ErrJobRequiresMultipleTargets) {
 		t.Fatalf("err = %v matches a sentinel it should not", err)
+	}
+}
+
+func TestNewAPIErrorCodesMatchTheirSentinels(t *testing.T) {
+	cases := []struct {
+		status int
+		code   string
+		want   error
+	}{
+		{http.StatusBadRequest, "MISSING_TARGET", ErrMissingTarget},
+		{http.StatusForbidden, "FORBIDDEN", ErrForbidden},
+		{http.StatusConflict, "TASK_ALREADY_EXISTS", ErrTaskAlreadyExists},
+		{http.StatusConflict, "JOB_ALREADY_EXISTS", ErrJobAlreadyExists},
+	}
+	all := []error{ErrMissingTarget, ErrForbidden, ErrTaskAlreadyExists, ErrJobAlreadyExists, ErrInvalidAttributes, ErrUnauthorized}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			var calls atomic.Int32
+			client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(tc.status)
+				io.WriteString(w, `{"code":"`+tc.code+`","message":"refused"}`)
+			})
+			_, err := client.Scrape(context.Background(), &ScrapeRequest{URL: "https://example.com"})
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status || apiErr.Code != tc.code {
+				t.Fatalf("err = %v", err)
+			}
+			for _, sentinel := range all {
+				if got := errors.Is(err, sentinel); got != (sentinel == tc.want) {
+					t.Errorf("errors.Is(%v, %v) = %v", err, sentinel, got)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Errorf("calls = %d, a %d is not retried", calls.Load(), tc.status)
+			}
+		})
+	}
+}
+
+func TestResultCarriesTheTaskInput(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"tasks_count":3,"tasks_failed":1,"tasks_result":[
+			{"id":"t1","status":"completed","url":"https://a.io/1","credits_used":1,"result":{"data":"one"}},
+			{"id":"t2","status":"pending","query":"best crm","credits_used":0,"result":{"status":"pending"}},
+			{"id":"t3","status":"failed","engine":"perplexity","prompt":"best crm?","credits_used":0,
+				"result":{"status":"failed","error_detail":"engine error"}}]}`)
+	})
+	results, err := client.JobResults(context.Background(), "j1")
+	if err != nil || len(results.Tasks) != 3 {
+		t.Fatalf("results=%+v err=%v", results, err)
+	}
+	got := [][3]string{}
+	for _, task := range results.Tasks {
+		got = append(got, [3]string{task.URL, task.Query, task.Prompt})
+	}
+	want := [][3]string{{"https://a.io/1", "", ""}, {"", "best crm", ""}, {"", "", "best crm?"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("inputs = %q", got)
+	}
+
+	var page CrawlPage
+	if err := json.Unmarshal([]byte(`{"url":"https://a.io/x","depth":1,"task_id":"p1","status":"completed","result":{"data":"x"}}`), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.URL != "https://a.io/x" || page.Result.URL != "" {
+		t.Fatalf("crawl page url = %q, result url = %q", page.URL, page.Result.URL)
 	}
 }
 
@@ -861,6 +931,54 @@ func TestSearchDecodesAIOverview(t *testing.T) {
 	if out.Page != 3 || ov == nil || ov.Text != "CRMs" || ov.Products[0].Reviews != 120 || ov.Products[0].Rating != 4.5 ||
 		ov.References[0].URL != "https://example.com/crm" || ov.References[0].Redirect == "" {
 		t.Fatalf("decoded = %+v %+v", out, ov)
+	}
+}
+
+func TestSearchDecodesSearchResult(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"id":"s3","status":"completed","status_code":200,"credits_used":30,"query":"best crm","result":{"data":{
+			"query":"best crm","url":"https://www.google.com/search?q=best+crm&hl=en&gl=us&start=10",
+			"start":10,"page":4,"total_pages":10,"missing_pages":[5,6],"missing_reason":"sign_in_required",
+			"total_results":4870000000,
+			"ai_overview":{"text":"A CRM keeps customer records [1].","references":[{"title":"Best CRMs","url":"https://example.com/crm"}]},
+			"organic":[
+				{"position":11,"title":"The 10 best CRMs","url":"https://example.com/best-crm","displayed_link":"example.com › best-crm",
+					"source":"Example","date":"Nov 3, 2026","snippet":"We tested the best CRM software.","highlighted":["best CRM"],"page":2},
+				{"position":21,"title":"CRM buyer's guide","redirect":"https://www.google.com/goto?url=x","page":3}],
+			"places":[{"position":1,"title":"CRM Store","address":"1 Main St"}],
+			"related_searches":[{"query":"best crm for small business","link":"https://www.google.com/search?q=best+crm+for+small+business"}]}}}`)
+	})
+	res, err := client.Search(context.Background(), &SearchRequest{Query: "best crm", Start: 10, Page: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Query != "best crm" {
+		t.Errorf("envelope query = %q", res.Query)
+	}
+	var serp struct {
+		SearchResult
+		Places []struct{ Title, Address string } `json:"places"`
+	}
+	if err := res.Decode(&serp); err != nil {
+		t.Fatal(err)
+	}
+	if serp.Query != "best crm" || serp.Start != 10 || serp.Page != 4 || serp.TotalPages != 10 || serp.TotalResults != 4870000000 ||
+		!reflect.DeepEqual(serp.MissingPages, []int{5, 6}) || serp.MissingReason != "sign_in_required" {
+		t.Errorf("search result = %+v", serp.SearchResult)
+	}
+	if ov := serp.AIOverview; ov == nil || ov.References[0].URL != "https://example.com/crm" {
+		t.Errorf("ai overview = %+v", ov)
+	}
+	want := []OrganicResult{
+		{Position: 11, Title: "The 10 best CRMs", URL: "https://example.com/best-crm", DisplayedLink: "example.com › best-crm",
+			Source: "Example", Date: "Nov 3, 2026", Snippet: "We tested the best CRM software.", Highlighted: []string{"best CRM"}, Page: 2},
+		{Position: 21, Title: "CRM buyer's guide", Redirect: "https://www.google.com/goto?url=x", Page: 3},
+	}
+	if !reflect.DeepEqual(serp.Organic, want) {
+		t.Errorf("organic = %+v", serp.Organic)
+	}
+	if len(serp.Places) != 1 || serp.Places[0].Address != "1 Main St" {
+		t.Errorf("embedding must leave other sections readable: %+v", serp.Places)
 	}
 }
 
