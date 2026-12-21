@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -597,6 +598,30 @@ func TestSearchSendsSERPAttributes(t *testing.T) {
 	}
 }
 
+func TestSearchAndSearchJobSendDeviceTabletAndOS(t *testing.T) {
+	var paths []string
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		attrs := readBody(t, r)["attributes"].(map[string]any)
+		if attrs["device"] != "tablet" || attrs["os"] != "ios" {
+			t.Errorf("%s attributes = %v", r.URL.Path, attrs)
+		}
+		io.WriteString(w, `{"id":"s1","status":"completed"}`)
+	})
+	ctx := context.Background()
+	search := SearchRequest{Device: DeviceTablet, OS: OSIOS}
+	if _, err := client.CreateSearchJob(ctx, &SearchJobRequest{Queries: []string{"a"}, SearchRequest: search}); err != nil {
+		t.Fatal(err)
+	}
+	search.Query = "a"
+	if _, err := client.Search(ctx, &search); err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[0] != "/job" || paths[1] != "/task" {
+		t.Fatalf("paths = %v", paths)
+	}
+}
+
 func TestCreateSearchJobSendsQueries(t *testing.T) {
 	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		body := readBody(t, r)
@@ -680,13 +705,91 @@ func TestGetCrawlTimestamps(t *testing.T) {
 	}
 }
 
-func TestJobTargetSentinel(t *testing.T) {
+func TestEmptyJobFailsWithMissingTarget(t *testing.T) {
 	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if urls, ok := readBody(t, r)["attributes"].(map[string]any)["urls"].([]any); !ok || len(urls) != 0 {
+			t.Errorf("urls = %v", urls)
+		}
 		w.WriteHeader(http.StatusBadRequest)
-		io.WriteString(w, `{"code":"JOB_REQUIRES_MULTIPLE_TARGETS","message":"Job requires multiple targets"}`)
+		io.WriteString(w, `{"code":"MISSING_TARGET","message":"target field is required"}`)
 	})
-	if _, err := client.CreateJob(context.Background(), &JobRequest{URLs: []string{"https://a.io"}}); !errors.Is(err, ErrJobRequiresMultipleTargets) {
+	_, err := client.CreateJob(context.Background(), &JobRequest{URLs: []string{}})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "MISSING_TARGET" {
 		t.Fatalf("err = %v", err)
+	}
+	if !errors.Is(err, ErrMissingTarget) {
+		t.Fatalf("err = %v does not match ErrMissingTarget", err)
+	}
+	if errors.Is(err, ErrInvalidAttributes) || errors.Is(err, ErrJobRequiresMultipleTargets) {
+		t.Fatalf("err = %v matches a sentinel it should not", err)
+	}
+}
+
+func TestNewAPIErrorCodesMatchTheirSentinels(t *testing.T) {
+	cases := []struct {
+		status int
+		code   string
+		want   error
+	}{
+		{http.StatusBadRequest, "MISSING_TARGET", ErrMissingTarget},
+		{http.StatusForbidden, "FORBIDDEN", ErrForbidden},
+		{http.StatusConflict, "TASK_ALREADY_EXISTS", ErrTaskAlreadyExists},
+		{http.StatusConflict, "JOB_ALREADY_EXISTS", ErrJobAlreadyExists},
+	}
+	all := []error{ErrMissingTarget, ErrForbidden, ErrTaskAlreadyExists, ErrJobAlreadyExists, ErrInvalidAttributes, ErrUnauthorized}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			var calls atomic.Int32
+			client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(tc.status)
+				io.WriteString(w, `{"code":"`+tc.code+`","message":"refused"}`)
+			})
+			_, err := client.Scrape(context.Background(), &ScrapeRequest{URL: "https://example.com"})
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status || apiErr.Code != tc.code {
+				t.Fatalf("err = %v", err)
+			}
+			for _, sentinel := range all {
+				if got := errors.Is(err, sentinel); got != (sentinel == tc.want) {
+					t.Errorf("errors.Is(%v, %v) = %v", err, sentinel, got)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Errorf("calls = %d, a %d is not retried", calls.Load(), tc.status)
+			}
+		})
+	}
+}
+
+func TestResultCarriesTheTaskInput(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"tasks_count":3,"tasks_failed":1,"tasks_result":[
+			{"id":"t1","status":"completed","url":"https://a.io/1","credits_used":1,"result":{"data":"one"}},
+			{"id":"t2","status":"pending","query":"best crm","credits_used":0,"result":{"status":"pending"}},
+			{"id":"t3","status":"failed","engine":"perplexity","prompt":"best crm?","credits_used":0,
+				"result":{"status":"failed","error_detail":"engine error"}}]}`)
+	})
+	results, err := client.JobResults(context.Background(), "j1")
+	if err != nil || len(results.Tasks) != 3 {
+		t.Fatalf("results=%+v err=%v", results, err)
+	}
+	got := [][3]string{}
+	for _, task := range results.Tasks {
+		got = append(got, [3]string{task.URL, task.Query, task.Prompt})
+	}
+	want := [][3]string{{"https://a.io/1", "", ""}, {"", "best crm", ""}, {"", "", "best crm?"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("inputs = %q", got)
+	}
+
+	var page CrawlPage
+	if err := json.Unmarshal([]byte(`{"url":"https://a.io/x","depth":1,"task_id":"p1","status":"completed","result":{"data":"x"}}`), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.URL != "https://a.io/x" || page.Result.URL != "" {
+		t.Fatalf("crawl page url = %q, result url = %q", page.URL, page.Result.URL)
 	}
 }
 
@@ -828,6 +931,54 @@ func TestSearchDecodesAIOverview(t *testing.T) {
 	if out.Page != 3 || ov == nil || ov.Text != "CRMs" || ov.Products[0].Reviews != 120 || ov.Products[0].Rating != 4.5 ||
 		ov.References[0].URL != "https://example.com/crm" || ov.References[0].Redirect == "" {
 		t.Fatalf("decoded = %+v %+v", out, ov)
+	}
+}
+
+func TestSearchDecodesSearchResult(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"id":"s3","status":"completed","status_code":200,"credits_used":30,"query":"best crm","result":{"data":{
+			"query":"best crm","url":"https://www.google.com/search?q=best+crm&hl=en&gl=us&start=10",
+			"start":10,"page":4,"total_pages":10,"missing_pages":[5,6],"missing_reason":"sign_in_required",
+			"total_results":4870000000,
+			"ai_overview":{"text":"A CRM keeps customer records [1].","references":[{"title":"Best CRMs","url":"https://example.com/crm"}]},
+			"organic":[
+				{"position":11,"title":"The 10 best CRMs","url":"https://example.com/best-crm","displayed_link":"example.com › best-crm",
+					"source":"Example","date":"Nov 3, 2026","snippet":"We tested the best CRM software.","highlighted":["best CRM"],"page":2},
+				{"position":21,"title":"CRM buyer's guide","redirect":"https://www.google.com/goto?url=x","page":3}],
+			"places":[{"position":1,"title":"CRM Store","address":"1 Main St"}],
+			"related_searches":[{"query":"best crm for small business","link":"https://www.google.com/search?q=best+crm+for+small+business"}]}}}`)
+	})
+	res, err := client.Search(context.Background(), &SearchRequest{Query: "best crm", Start: 10, Page: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Query != "best crm" {
+		t.Errorf("envelope query = %q", res.Query)
+	}
+	var serp struct {
+		SearchResult
+		Places []struct{ Title, Address string } `json:"places"`
+	}
+	if err := res.Decode(&serp); err != nil {
+		t.Fatal(err)
+	}
+	if serp.Query != "best crm" || serp.Start != 10 || serp.Page != 4 || serp.TotalPages != 10 || serp.TotalResults != 4870000000 ||
+		!reflect.DeepEqual(serp.MissingPages, []int{5, 6}) || serp.MissingReason != "sign_in_required" {
+		t.Errorf("search result = %+v", serp.SearchResult)
+	}
+	if ov := serp.AIOverview; ov == nil || ov.References[0].URL != "https://example.com/crm" {
+		t.Errorf("ai overview = %+v", ov)
+	}
+	want := []OrganicResult{
+		{Position: 11, Title: "The 10 best CRMs", URL: "https://example.com/best-crm", DisplayedLink: "example.com › best-crm",
+			Source: "Example", Date: "Nov 3, 2026", Snippet: "We tested the best CRM software.", Highlighted: []string{"best CRM"}, Page: 2},
+		{Position: 21, Title: "CRM buyer's guide", Redirect: "https://www.google.com/goto?url=x", Page: 3},
+	}
+	if !reflect.DeepEqual(serp.Organic, want) {
+		t.Errorf("organic = %+v", serp.Organic)
+	}
+	if len(serp.Places) != 1 || serp.Places[0].Address != "1 Main St" {
+		t.Errorf("embedding must leave other sections readable: %+v", serp.Places)
 	}
 }
 
@@ -999,6 +1150,67 @@ func TestExpiredEntriesReachErr(t *testing.T) {
 	}
 }
 
+func TestUnavailableResultMatchesErrResultUnavailable(t *testing.T) {
+	var r Result
+	raw := `{"id":"t1","status":"completed","status_code":200,"credits_used":1,
+		"result":{"status":"unavailable","error_detail":"the stored result could not be loaded"}}`
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Unavailable() || r.Expired() || r.Pending() {
+		t.Fatalf("unavailable=%v expired=%v pending=%v", r.Unavailable(), r.Expired(), r.Pending())
+	}
+	var out map[string]any
+	for name, err := range map[string]error{"Err": r.Err(), "Decode": r.Decode(&out)} {
+		var apiErr *APIError
+		var taskErr *TaskError
+		if !errors.Is(err, ErrResultUnavailable) || errors.Is(err, ErrResultExpired) || errors.Is(err, ErrTaskFailed) ||
+			errors.As(err, &apiErr) || errors.As(err, &taskErr) {
+			t.Errorf("%s = %v", name, err)
+		}
+		if err != nil && err.Error() != "datafuel: result unavailable: the stored result could not be loaded" {
+			t.Errorf("%s message = %q", name, err)
+		}
+	}
+	bare := &Result{Status: StatusCompleted, Payload: Payload{Status: statusUnavailable}}
+	if err := bare.Err(); !errors.Is(err, ErrResultUnavailable) || err.Error() == ErrResultUnavailable.Error() {
+		t.Fatalf("without error_detail Err = %v", err)
+	}
+}
+
+func TestUnavailableEntriesReachErr(t *testing.T) {
+	const unavailable = `"status":"completed","status_code":200,"credits_used":1,` +
+		`"result":{"status":"unavailable","error_detail":"the stored result could not be loaded"}`
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/crawl/c1/results" {
+			io.WriteString(w, `{"pages":[{"url":"https://a.io","task_id":"t1",`+unavailable+`},`+
+				`{"url":"https://a.io/b","task_id":"t2","status":"completed","result":{"data":"# B"}}]}`)
+			return
+		}
+		io.WriteString(w, `{"tasks_count":2,"tasks_complete":2,"tasks_result":[{"id":"t3",`+unavailable+`},`+
+			`{"id":"t4","status":"completed","result":{"data":"# D"}}]}`)
+	})
+	ctx := context.Background()
+	var pages []*CrawlPage
+	for page, err := range client.CrawlPages(ctx, "c1") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages = append(pages, page)
+	}
+	if len(pages) != 2 || !errors.Is(pages[0].Err(), ErrResultUnavailable) || pages[0].StatusCode != 200 ||
+		pages[1].Err() != nil || pages[1].Text() != "# B" {
+		t.Fatalf("crawl pages = %+v %+v", pages[0], pages[1])
+	}
+	results, err := client.JobResults(ctx, "j1")
+	if err != nil || len(results.Tasks) != 2 {
+		t.Fatalf("results=%+v err=%v", results, err)
+	}
+	if !errors.Is(results.Tasks[0].Err(), ErrResultUnavailable) || results.Tasks[0].Pending() || results.Tasks[1].Err() != nil {
+		t.Fatalf("job task errs = %v, %v", results.Tasks[0].Err(), results.Tasks[1].Err())
+	}
+}
+
 func TestResultExpiredSentinel(t *testing.T) {
 	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusGone)
@@ -1047,6 +1259,118 @@ func TestShoppingSearchJobSendsURLs(t *testing.T) {
 	_, err := client.CreateSearchJob(context.Background(), &SearchJobRequest{
 		URLs:          []string{"/search?ibp=oshop&prds=a", "/search?ibp=oshop&prds=b"},
 		SearchRequest: SearchRequest{Engine: SearchEngineShopping},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+const mapsDataID = "0x89c2597777397641:0x4387a82ee10d3e3b"
+
+func TestMapsSearchSendsFiltersAndDecodesPlaces(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		attrs := readBody(t, r)["attributes"].(map[string]any)
+		want := map[string]any{
+			"query": "coffee", "engine": "google_maps", "location": "Austin, Texas",
+			"zoom": float64(14), "start": float64(20), "min_rating": 4.5,
+			"open_on_day": "monday", "open_at_hour": float64(0),
+			"min_price": float64(10), "max_price": float64(30),
+		}
+		if !reflect.DeepEqual(attrs, want) {
+			t.Errorf("attributes = %v", attrs)
+		}
+		io.WriteString(w, `{"id":"t1","status":"completed","result":{"data":{"places":[{"title":"Cafe","data_id":"`+mapsDataID+`",`+
+			`"gps_coordinates":{"latitude":30.27,"longitude":-97.74},"booking_links":[{"source":"opentable.com","link":"https://o.test"}],`+
+			`"accessibility":{"wheelchair_accessible_entrance":false}}]}}}`)
+	})
+	midnight := 0
+	res, err := client.Search(context.Background(), &SearchRequest{
+		Query: "coffee", Engine: SearchEngineMaps, Location: "Austin, Texas", Zoom: 14, Start: 20, MinRating: 4.5,
+		OpenOnDay: "monday", OpenAtHour: &midnight, MinPrice: 10, MaxPrice: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var maps MapsResult
+	if err := res.Decode(&maps); err != nil || len(maps.Places) != 1 {
+		t.Fatalf("maps=%+v err=%v", maps, err)
+	}
+	place := maps.Places[0]
+	if place.DataID != mapsDataID || place.GPSCoordinates.Latitude != 30.27 || place.BookingLinks[0].Source != "opentable.com" {
+		t.Errorf("place = %+v", place)
+	}
+	if has, ok := place.Accessibility["wheelchair_accessible_entrance"]; !ok || has {
+		t.Errorf("accessibility = %v", place.Accessibility)
+	}
+}
+
+func TestMapsReviewsSendNoQueryAndDecode(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		attrs := readBody(t, r)["attributes"].(map[string]any)
+		want := map[string]any{
+			"engine": "google_maps_reviews", "data_id": mapsDataID, "sort_by": "newest",
+			"topic_id": "t1", "num": float64(20), "next_page_token": "p1",
+		}
+		if !reflect.DeepEqual(attrs, want) {
+			t.Errorf("attributes = %v", attrs)
+		}
+		io.WriteString(w, `{"id":"t1","status":"completed","result":{"data":{"topics":[{"keyword":"coffee","mentions":3,"id":"t2"}],`+
+			`"reviews":[{"user":{"name":"Ann","reviews":3,"photos":0},"rating":5,"ratings":{"food":5},"details":{"meal_type":["Dinner"]},`+
+			`"date":"2 weeks ago","likes":1,"response":{"snippet":"Thanks"}}],"next_page_token":"p2"}}}`)
+	})
+	res, err := client.Search(context.Background(), &SearchRequest{
+		Engine: SearchEngineMapsReviews, DataID: mapsDataID, SortBy: "newest", TopicID: "t1", Num: 20, NextPageToken: "p1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page MapsReviews
+	if err := res.Decode(&page); err != nil || len(page.Reviews) != 1 || page.NextPageToken != "p2" {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+	review := page.Reviews[0]
+	if page.Topics[0].ID != "t2" || review.User.Name != "Ann" || review.Ratings["food"] != 5 ||
+		review.Details["meal_type"][0] != "Dinner" || review.Response.Snippet != "Thanks" {
+		t.Errorf("page = %+v", page)
+	}
+}
+
+func TestMapsPhotosSendPlaceIDs(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		attrs := readBody(t, r)["attributes"].(map[string]any)
+		want := map[string]any{
+			"engine": "google_maps_photos", "place_id": "ChIJ1234567890",
+			"ludocid": "4865468126347181627", "category_id": "CgIgAQ",
+		}
+		if !reflect.DeepEqual(attrs, want) {
+			t.Errorf("attributes = %v", attrs)
+		}
+		io.WriteString(w, `{"id":"t1","status":"completed","result":{"data":{"photos":[{"thumbnail":"t","image":"i","video":"v"}]}}}`)
+	})
+	res, err := client.Search(context.Background(), &SearchRequest{
+		Engine: SearchEngineMapsPhotos, PlaceID: "ChIJ1234567890", LudoCID: "4865468126347181627", CategoryID: "CgIgAQ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var photos MapsPhotos
+	if err := res.Decode(&photos); err != nil || len(photos.Photos) != 1 || photos.Photos[0].Video != "v" {
+		t.Fatalf("photos=%+v err=%v", photos, err)
+	}
+}
+
+func TestMapsSearchJobSendsQueries(t *testing.T) {
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		attrs := readBody(t, r)["attributes"].(map[string]any)
+		want := map[string]any{"queries": []any{"coffee", "tea"}, "engine": "google_maps", "zoom": float64(12)}
+		if !reflect.DeepEqual(attrs, want) {
+			t.Errorf("attributes = %v", attrs)
+		}
+		io.WriteString(w, `{"id":"j1"}`)
+	})
+	_, err := client.CreateSearchJob(context.Background(), &SearchJobRequest{
+		Queries:       []string{"coffee", "tea"},
+		SearchRequest: SearchRequest{Engine: SearchEngineMaps, Zoom: 12},
 	})
 	if err != nil {
 		t.Fatal(err)

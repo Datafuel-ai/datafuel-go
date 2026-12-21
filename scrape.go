@@ -187,7 +187,8 @@ const (
 	StatusFailed              Status = "failed"
 	StatusCancelled           Status = "cancelled"
 
-	statusExpired Status = "expired"
+	statusExpired     Status = "expired"
+	statusUnavailable Status = "unavailable"
 )
 
 // Done reports whether the status is final.
@@ -214,14 +215,24 @@ type Result struct {
 	Protection  string `json:"protection,omitempty"` // anti-bot vendor when Blocked
 	Error       string `json:"error,omitempty"`
 	Engine      string `json:"engine,omitempty"` // llm_scraping only: the engine the task asked for
+	// URL, Query and Prompt are the task's input from its attributes: the
+	// URL to fetch, the search query, the prompt for an AI engine. Each is
+	// empty when the task had none. Job entries carry them also when failed
+	// or pending, so every entry can be matched to its target. On a
+	// CrawlPage, URL is the page's own field.
+	URL    string `json:"url,omitempty"`
+	Query  string `json:"query,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
 
 	// Payload is the raw "result" object. Prefer Text, Decode and Image.
 	Payload Payload `json:"result"`
 }
 
 // Payload is {"data": ...} on success, {"status", "error_detail",
-// "status_code"} on failure, {"status"} while a job task is running and
-// {"status": "expired", "error_detail"} once the body passed its retention.
+// "status_code"} on failure, {"status"} while a job task is running,
+// {"status": "expired", "error_detail"} once the body passed its retention
+// and {"status": "unavailable", "error_detail"} when a job or crawl results
+// page could not load the body.
 type Payload struct {
 	Data        json.RawMessage `json:"data,omitempty"`
 	Status      Status          `json:"status,omitempty"`
@@ -244,15 +255,22 @@ func (r *Result) state() Status {
 
 // Pending reports whether the task has not finished yet (job and crawl
 // results list unfinished tasks as stubs).
-func (r *Result) Pending() bool { return !r.Expired() && !r.state().Done() }
+func (r *Result) Pending() bool { return !r.Expired() && !r.Unavailable() && !r.state().Done() }
 
 // Expired reports whether the result body was deleted after the 30-day
 // retention. Job and crawl results keep such an entry with its metadata and
 // no data.
 func (r *Result) Expired() bool { return r.Payload.Status == statusExpired }
 
+// Unavailable reports whether a job or crawl results page could not load the
+// stored body of this entry. The task completed and the entry keeps its
+// metadata: fetch the results page again to get the body.
+func (r *Result) Unavailable() bool { return r.Payload.Status == statusUnavailable }
+
 // Err returns a *TaskError when the task failed, an error matching
-// ErrResultExpired when its body passed retention, and nil otherwise.
+// ErrResultExpired when its body passed retention, one matching
+// ErrResultUnavailable when the results page could not load its body, and
+// nil otherwise.
 func (r *Result) Err() error {
 	if r.state() == StatusFailed {
 		return &TaskError{Result: r}
@@ -263,6 +281,9 @@ func (r *Result) Err() error {
 			Code:       codeResultExpired,
 			Message:    cmp.Or(r.Payload.ErrorDetail, "result expired"),
 		}
+	}
+	if r.Unavailable() {
+		return fmt.Errorf("%w: %s", ErrResultUnavailable, cmp.Or(r.Payload.ErrorDetail, "the stored result could not be loaded"))
 	}
 	return nil
 }
@@ -280,7 +301,7 @@ func (r *Result) Text() string {
 // Decode unmarshals a structured result (FormatJSON, Extract, Template, AI)
 // into v.
 func (r *Result) Decode(v any) error {
-	if r.Expired() {
+	if r.Expired() || r.Unavailable() {
 		return r.Err()
 	}
 	if len(r.Payload.Data) == 0 {

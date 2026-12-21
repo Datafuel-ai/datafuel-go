@@ -12,8 +12,9 @@ import (
 const jobResultsPageSize = 100
 
 // JobRequest scrapes a list of known URLs asynchronously. Cheaper and more
-// predictable than a crawl when you already have the URLs. A job needs at
-// least two URLs, fewer fail with ErrJobRequiresMultipleTargets.
+// predictable than a crawl when you already have the URLs. A job takes 1 to
+// 10,000 URLs; with Webhook set, a one-URL job delivers a single page by
+// webhook.
 type JobRequest struct {
 	URLs  []string
 	Proxy Proxy
