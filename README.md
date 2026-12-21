@@ -106,7 +106,7 @@ status, err := client.WaitCrawl(ctx, id) // status.StopReason: max_pages, max_de
 
 for page, err := range client.CrawlPages(ctx, id) {
     if err != nil { return err }
-    if page.Err() != nil { continue } // failed or blocked (refunded), or expired
+    if page.Err() != nil { continue } // failed or blocked (refunded), expired, or unavailable
     fmt.Println(page.URL, page.Depth, len(page.Text()))
 }
 ```
@@ -132,9 +132,11 @@ results, err := client.RunJob(ctx, &datafuel.JobRequest{
     ScrapeOptions: datafuel.ScrapeOptions{Format: datafuel.FormatMarkdown},
 })
 for _, task := range results.Tasks {
-    if err := task.Err(); err != nil { /* this URL failed or its result expired, the others did not */ }
+    if err := task.Err(); err != nil { /* this URL failed or has no result body, the others did not */ }
 }
 ```
+
+`Err()` is also set for a task that completed but whose entry carries no body: `ErrResultExpired` once the body is past its 30-day retention (`task.Expired()`), and `ErrResultUnavailable` when this results page could not load it, after a storage error or timeout (`task.Unavailable()`). An unavailable entry keeps its metadata and its body is still stored: fetch the results page again to get it. Crawl pages work the same way.
 
 A job takes 1 to 10,000 URLs: too many fail with `ErrJobTooManyTargets`, an empty list with an `*APIError` whose `Code` is `MISSING_TARGET`.
 
@@ -283,6 +285,7 @@ All work with `errors.Is` and `errors.As`.
 - `ErrModuleUnavailable`, `ErrEngineUnavailable`: an operator switched a task type or LLM engine off, e.g. during a provider outage. The reason is in the error message, nothing is charged, and the SDK does not retry. `client.Capabilities(ctx)` lists what is on.
 - `ErrServiceUnavailable`: `503 SERVICE_UNAVAILABLE`, the API could not reach a backing store. It is transient, so the SDK retries it like any other 503, unlike `ErrModuleUnavailable` and `ErrEngineUnavailable`.
 - `*datafuel.TaskError`: the API accepted the task but the page could not be scraped. Matches `ErrTaskFailed`, and `ErrBlocked` when the target refused. The `Result` is returned together with the error. Failed tasks are refunded.
+- `datafuel.ErrResultUnavailable`: not an `*APIError`, the API sends no error code for it. `Err()` and `Decode` return it for a job or crawl entry whose stored body that results page could not load, and `Result.Unavailable()` reports it. The body is still stored: fetch the results page again.
 
 ## Retries and idempotency
 

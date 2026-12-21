@@ -100,6 +100,13 @@ var (
 	// request (403/429/503, anti-bot wall). The task was refunded; retry with
 	// JSRendering or a Premium proxy.
 	ErrBlocked = errors.New("datafuel: target blocked the request")
+
+	// ErrResultUnavailable is a job or crawl entry whose stored body the
+	// results page could not load (a storage error or timeout); Result.Err
+	// and Result.Decode return it. It is not an [APIError]: the task
+	// completed and its body is kept, so fetching the results page again
+	// gets it.
+	ErrResultUnavailable = errors.New("datafuel: result unavailable")
 )
 
 const (

@@ -1032,6 +1032,67 @@ func TestExpiredEntriesReachErr(t *testing.T) {
 	}
 }
 
+func TestUnavailableResultMatchesErrResultUnavailable(t *testing.T) {
+	var r Result
+	raw := `{"id":"t1","status":"completed","status_code":200,"credits_used":1,
+		"result":{"status":"unavailable","error_detail":"the stored result could not be loaded"}}`
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Unavailable() || r.Expired() || r.Pending() {
+		t.Fatalf("unavailable=%v expired=%v pending=%v", r.Unavailable(), r.Expired(), r.Pending())
+	}
+	var out map[string]any
+	for name, err := range map[string]error{"Err": r.Err(), "Decode": r.Decode(&out)} {
+		var apiErr *APIError
+		var taskErr *TaskError
+		if !errors.Is(err, ErrResultUnavailable) || errors.Is(err, ErrResultExpired) || errors.Is(err, ErrTaskFailed) ||
+			errors.As(err, &apiErr) || errors.As(err, &taskErr) {
+			t.Errorf("%s = %v", name, err)
+		}
+		if err != nil && err.Error() != "datafuel: result unavailable: the stored result could not be loaded" {
+			t.Errorf("%s message = %q", name, err)
+		}
+	}
+	bare := &Result{Status: StatusCompleted, Payload: Payload{Status: statusUnavailable}}
+	if err := bare.Err(); !errors.Is(err, ErrResultUnavailable) || err.Error() == ErrResultUnavailable.Error() {
+		t.Fatalf("without error_detail Err = %v", err)
+	}
+}
+
+func TestUnavailableEntriesReachErr(t *testing.T) {
+	const unavailable = `"status":"completed","status_code":200,"credits_used":1,` +
+		`"result":{"status":"unavailable","error_detail":"the stored result could not be loaded"}`
+	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/crawl/c1/results" {
+			io.WriteString(w, `{"pages":[{"url":"https://a.io","task_id":"t1",`+unavailable+`},`+
+				`{"url":"https://a.io/b","task_id":"t2","status":"completed","result":{"data":"# B"}}]}`)
+			return
+		}
+		io.WriteString(w, `{"tasks_count":2,"tasks_complete":2,"tasks_result":[{"id":"t3",`+unavailable+`},`+
+			`{"id":"t4","status":"completed","result":{"data":"# D"}}]}`)
+	})
+	ctx := context.Background()
+	var pages []*CrawlPage
+	for page, err := range client.CrawlPages(ctx, "c1") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages = append(pages, page)
+	}
+	if len(pages) != 2 || !errors.Is(pages[0].Err(), ErrResultUnavailable) || pages[0].StatusCode != 200 ||
+		pages[1].Err() != nil || pages[1].Text() != "# B" {
+		t.Fatalf("crawl pages = %+v %+v", pages[0], pages[1])
+	}
+	results, err := client.JobResults(ctx, "j1")
+	if err != nil || len(results.Tasks) != 2 {
+		t.Fatalf("results=%+v err=%v", results, err)
+	}
+	if !errors.Is(results.Tasks[0].Err(), ErrResultUnavailable) || results.Tasks[0].Pending() || results.Tasks[1].Err() != nil {
+		t.Fatalf("job task errs = %v, %v", results.Tasks[0].Err(), results.Tasks[1].Err())
+	}
+}
+
 func TestResultExpiredSentinel(t *testing.T) {
 	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusGone)
