@@ -1304,6 +1304,33 @@ func TestMapsSearchSendsFiltersAndDecodesPlaces(t *testing.T) {
 	}
 }
 
+func TestMapsPlacePriceDecodes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want *Price
+	}{
+		"object":        {`{"price":{"value":1234.5,"currency":"€","raw":"1.234,50 €"}}`, &Price{Value: 1234.5, Currency: "€", Raw: "1.234,50 €"}},
+		"no currency":   {`{"price":{"value":87,"raw":"87"}}`, &Price{Value: 87, Raw: "87"}},
+		"stored string": {`{"price":"$87"}`, &Price{Raw: "$87"}},
+		"null":          {`{"price":null}`, nil},
+		"absent":        {`{}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var place MapsPlace
+			if err := json.Unmarshal([]byte(tc.body), &place); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(place.Price, tc.want) {
+				t.Fatalf("price=%+v want=%+v", place.Price, tc.want)
+			}
+		})
+	}
+	var place MapsPlace
+	if err := json.Unmarshal([]byte(`{"price":87}`), &place); err == nil {
+		t.Fatal("a bare number decoded")
+	}
+}
+
 func TestMapsReviewsSendNoQueryAndDecode(t *testing.T) {
 	client := fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		attrs := readBody(t, r)["attributes"].(map[string]any)
