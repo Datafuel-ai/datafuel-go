@@ -1,6 +1,9 @@
 package datafuel
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 // Device is the device a search is made from.
 type Device string
@@ -113,9 +116,9 @@ type MapsPlace struct {
 	} `json:"gps_coordinates"`
 	Rating  float64 `json:"rating,omitempty"`
 	Reviews int     `json:"reviews,omitempty"` // number of reviews
-	// Price is the nightly price of a hotel in a search, as shown, in the
-	// currency of SearchRequest.Country. Other places have none.
-	Price       string   `json:"price,omitempty"`
+	// Price is the nightly price of a hotel in a search, in the currency of
+	// SearchRequest.Country; nil for other places.
+	Price       *Price   `json:"price,omitempty"`
 	Type        string   `json:"type,omitempty"`
 	Types       []string `json:"types,omitempty"`
 	Description string   `json:"description,omitempty"`
@@ -137,6 +140,24 @@ type MapsPlace struct {
 	// missing key means Google does not say.
 	Accessibility map[string]bool `json:"accessibility,omitempty"`
 	Thumbnail     string          `json:"thumbnail,omitempty"`
+}
+
+// Price is an amount as Google shows it.
+type Price struct {
+	Value    float64 `json:"value"`
+	Currency string  `json:"currency,omitempty"` // symbol or code as shown, e.g. "$"
+	Raw      string  `json:"raw"`                // e.g. "$87"
+}
+
+// UnmarshalJSON also accepts a plain string, as in Maps results stored up to
+// 2026-12-22: only Raw is set then.
+func (p *Price) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		*p = Price{}
+		return json.Unmarshal(b, &p.Raw)
+	}
+	type plain Price
+	return json.Unmarshal(b, (*plain)(p))
 }
 
 // MapsReviews is the JSON result of SearchEngineMapsReviews. PlaceInfo and
